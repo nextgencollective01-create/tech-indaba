@@ -1,0 +1,47 @@
+name: pipeline
+
+on:
+  schedule:
+    # Every 20 minutes. GitHub may start the job a few minutes late.
+    - cron: "*/20 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: tech-indaba-pipeline
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      IG_USER_ID: ${{ secrets.IG_USER_ID }}
+      GRAPH_API_VERSION: ${{ secrets.GRAPH_API_VERSION }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+      R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Comments and whether a post is due
+        id: gate
+        run: npx tsx src/tick-once.ts --gate
+      - uses: actions/cache@v4
+        if: steps.gate.outputs.due == 'yes'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ hashFiles('package-lock.json') }}
+      - name: Publish the next story
+        if: steps.gate.outputs.due == 'yes'
+        run: |
+          npx playwright install --with-deps chromium
+          npx tsx src/tick-once.ts --publish

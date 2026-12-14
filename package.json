@@ -1,0 +1,37 @@
+{
+  "name": "@tech.indaba/core",
+  "version": "0.1.0",
+  "description": "@tech.indaba content pipeline: ingest, render, store and publish to Instagram.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "verify:ig": "tsx src/publish/verify-auth.ts",
+    "ig:refresh-token": "tsx src/publish/refresh-token.ts",
+    "render:test": "tsx src/render/test-render.ts",
+    "setup:env": "tsx src/setup-env.ts",
+    "pipeline:dry": "tsx src/index.ts --dry-run",
+    "pipeline:publish": "tsx src/index.ts",
+    "schedule": "tsx src/schedule.ts",
+    "schedule:install": "zsh scripts/install-scheduler.sh"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1187.0",
+    "dotenv": "^18.0.10",
+    "openai": "^7.71.0",
+    "playwright": "^1.65.2",
+    "rss-parser": "^3.13.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
