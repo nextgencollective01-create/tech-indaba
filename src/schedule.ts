@@ -1,11 +1,12 @@
 import "dotenv/config";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fetchNextStory, loadHistory, recordPublished } from "./ingest/fetch-news.js";
+import { fetchNextStory, loadHistory, recordPublished, watchFeeds } from "./ingest/fetch-news.js";
 import { engageComments } from "./engage/comments.js";
 import { runPipeline } from "./pipeline.js";
 import { CHECK_MS, MAX_POSTS_PER_DAY, MIN_GAP_MS, notePublished, postsAllowed, storyIsFresh } from "./schedule/cadence.js";
 import { cadenceOf, loadSchedulerState, saveSchedulerState, type SchedulerState } from "./schedule/state.js";
+import { pullState, pushState } from "./storage/r2-state.js";
 
 const LOCK = resolve(import.meta.dirname, "../output/publish.lock");
 const TICK_LIMIT_MS = 12 * 60 * 1000;
@@ -139,6 +140,142 @@ async function onPublishFailure(url: string, title: string, message: string): Pr
   stamp(`Post failed (${attempts}/${STORY_ATTEMPTS}): ${message}`);
 }
 
+const CHAIN_LOCK_MS = 12 * 60 * 1000;
+const CHAIN_HOLD_MS = 35 * 60 * 1000;
+const WATCH_EVERY_MS = 5 * 60 * 1000;
+
+function chainId(): string {
+  return process.env.GITHUB_RUN_ID ?? `local-${process.pid}`;
+}
+
+/** How long until another post is allowed. Infinity means the daily cap is spent. */
+function waitForNextPost(state: SchedulerState, now = Date.now()): number {
+  const due = publishingIsDue(state);
+  if (due.ok) return 0;
+  if (due.reason.startsWith("daily cap")) return Number.POSITIVE_INFINITY;
+  if (state.publishPausedUntil) {
+    const until = Date.parse(state.publishPausedUntil);
+    if (Number.isFinite(until) && until > now) return until - now;
+  }
+  if (state.lastPostedAt) {
+    const remain = MIN_GAP_MS - (now - Date.parse(state.lastPostedAt));
+    if (Number.isFinite(remain) && remain > 0) return remain;
+  }
+  return MIN_GAP_MS;
+}
+
+async function claimChain(id: string, follow: string): Promise<boolean> {
+  const deadline = Date.now() + 3 * 60 * 1000;
+  while (Date.now() < deadline) {
+    await pullState();
+    const state = await loadSchedulerState();
+    const until = state.chainUntil ? Date.parse(state.chainUntil) : 0;
+    const active = Boolean(state.chainRunId) && Number.isFinite(until) && until > Date.now() && state.chainRunId !== id;
+    if (active && state.chainRunId !== follow) {
+      stamp(`Chain: run ${state.chainRunId} is already handling posts`);
+      return false;
+    }
+    if (active) {
+      await new Promise((resolve) => setTimeout(resolve, 5_000));
+      continue;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300 + Math.floor(Math.random() * 1_500)));
+    await pullState();
+    const fresh = await loadSchedulerState();
+    const freshUntil = fresh.chainUntil ? Date.parse(fresh.chainUntil) : 0;
+    const freshActive =
+      Boolean(fresh.chainRunId) && Number.isFinite(freshUntil) && freshUntil > Date.now() && fresh.chainRunId !== id;
+    if (freshActive) continue;
+    await saveSchedulerState({
+      ...fresh,
+      chainRunId: id,
+      chainUntil: new Date(Date.now() + CHAIN_LOCK_MS).toISOString(),
+    });
+    await pushState();
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    await pullState();
+    const check = await loadSchedulerState();
+    if (check.chainRunId === id) return true;
+  }
+  stamp("Chain: could not take the hand-off");
+  return false;
+}
+
+async function renewChain(id: string): Promise<void> {
+  const state = await loadSchedulerState();
+  if (state.chainRunId !== id) return;
+  await saveSchedulerState({
+    ...state,
+    chainUntil: new Date(Date.now() + CHAIN_LOCK_MS).toISOString(),
+  });
+  await pushState();
+}
+
+async function releaseChain(id: string): Promise<void> {
+  const state = await loadSchedulerState();
+  if (state.chainRunId !== id) return;
+  await saveSchedulerState({ ...state, chainRunId: undefined, chainUntil: undefined });
+  await pushState();
+}
+
+async function dispatchNext(id: string): Promise<void> {
+  const token = process.env.GITHUB_TOKEN;
+  const repo = process.env.GITHUB_REPOSITORY;
+  if (!token || !repo) {
+    stamp("Chain: this runner will not start the next one");
+    return;
+  }
+  const response = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/pipeline.yml/dispatches`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+    body: JSON.stringify({ ref: "main", inputs: { follow: id } }),
+  });
+  if (!response.ok) {
+    stamp(`Chain: the next run was not queued (${response.status})`);
+    return;
+  }
+  stamp("Chain: next run queued");
+}
+
+/** Post if one is due, keep reading the feeds, then start the next runner. */
+export async function runSession(follow = ""): Promise<void> {
+  const id = chainId();
+  const owned = await claimChain(id, follow);
+  if (!owned) return;
+  try {
+    const loaded = await loadSchedulerState();
+    await engageComments(loaded).catch((err: Error) => {
+      stamp(`Comments failed: ${err.message}`);
+    });
+    await watchFeeds();
+    await publishIfDue();
+    await pushState();
+
+    const wait = waitForNextPost(await loadSchedulerState());
+    if (!Number.isFinite(wait)) {
+      stamp(`Chain: ${MAX_POSTS_PER_DAY} posts today. It starts again after midnight.`);
+      return;
+    }
+    const hold = Math.min(wait < 15_000 ? MIN_GAP_MS : wait, CHAIN_HOLD_MS);
+    stamp(`Chain: next post in ${Math.ceil(hold / 60_000)} min`);
+    let left = hold;
+    while (left > 0) {
+      const nap = Math.min(WATCH_EVERY_MS, left);
+      await new Promise((resolve) => setTimeout(resolve, nap));
+      left -= nap;
+      await renewChain(id);
+      if (left > 0) await watchFeeds();
+    }
+    await dispatchNext(id);
+  } finally {
+    await releaseChain(id);
+  }
+}
+
 let busy = false;
 let busySince = 0;
 
@@ -179,7 +316,7 @@ async function tick(): Promise<void> {
 const entry = process.argv[1]?.replaceAll("\\", "/") ?? "";
 if (entry.endsWith("schedule.ts")) {
   stamp(
-    `Scheduler on. Keeps this Mac awake. Check every ${CHECK_MS / 60_000} min, at most one post every ${MIN_GAP_MS / 60_000} min, ${MAX_POSTS_PER_DAY} a day.`,
+    `Scheduler on. A post every ${MIN_GAP_MS / 60_000} min, ${MAX_POSTS_PER_DAY} a day.`,
   );
   process.on("unhandledRejection", (err) => {
     stamp(`Unhandled error: ${err instanceof Error ? err.message : String(err)}`);

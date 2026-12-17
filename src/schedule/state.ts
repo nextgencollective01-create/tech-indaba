@@ -18,6 +18,10 @@ const FileState = z.object({
   storyFailures: z.record(z.string(), z.number()).default({}),
   /** While this is in the future, publishing waits and then resumes on its own. */
   publishPausedUntil: z.string().optional(),
+  /** GitHub run that is currently carrying the posting chain. */
+  chainRunId: z.string().optional(),
+  /** When that claim expires if the run dies. */
+  chainUntil: z.string().optional(),
 });
 export type SchedulerState = z.infer<typeof FileState>;
 

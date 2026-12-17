@@ -2,18 +2,25 @@ name: pipeline
 
 on:
   schedule:
-    # Every 10 minutes, offset from the hour so GitHub is less likely to drop it.
-    - cron: "5,15,25,35,45,55 * * * *"
+    # Backup clock. The run itself starts the next one, so posts do not depend on this firing.
+    - cron: "7,37 * * * *"
   workflow_dispatch:
+    inputs:
+      follow:
+        description: Run that handed off
+        required: false
+        default: ""
 
-concurrency:
-  group: tech-indaba-pipeline
-  cancel-in-progress: false
+# A lock in the scheduler state decides who posts. Queueing here would hold a
+# second runner until the first finished its wait, then post again.
+permissions:
+  actions: write
+  contents: read
 
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 50
     env:
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       IG_USER_ID: ${{ secrets.IG_USER_ID }}
@@ -25,6 +32,7 @@ jobs:
       R2_PUBLIC_BASE_URL: ${{ secrets.R2_PUBLIC_BASE_URL }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      CHAIN_FOLLOW: ${{ github.event.inputs.follow || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,16 +40,11 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - name: Comments and whether a post is due
-        id: gate
-        run: npx tsx src/tick-once.ts --gate
       - uses: actions/cache@v4
-        if: steps.gate.outputs.due == 'yes'
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ hashFiles('package-lock.json') }}
-      - name: Publish the next story
-        if: steps.gate.outputs.due == 'yes'
+      - name: Publish, then queue the next post
         run: |
           npx playwright install --with-deps chromium
-          npx tsx src/tick-once.ts --publish
+          npx tsx src/tick-once.ts --session

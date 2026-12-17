@@ -1,10 +1,10 @@
 /** How often the scheduler wakes up. */
-export const CHECK_MS = 10 * 60 * 1000;
-/** Minimum time between live posts. */
-export const MIN_GAP_MS = 20 * 60 * 1000;
+export const CHECK_MS = 30 * 60 * 1000;
+/** Minimum time between live posts. Instagram allows 50 API posts a day, so this stays under that. */
+export const MIN_GAP_MS = 30 * 60 * 1000;
 /** Stories from the last three days. Older unseen items are marked seen and skipped. */
 export const MAX_STORY_AGE_MS = 72 * 60 * 60 * 1000;
-export const MAX_POSTS_PER_DAY = 12;
+export const MAX_POSTS_PER_DAY = 40;
 const ZONE = "Africa/Johannesburg";
 
 export interface CadenceState {
