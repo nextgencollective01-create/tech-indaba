@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { fetchNextStory, loadHistory, recordPublished, watchFeeds } from "./ingest/fetch-news.js";
+import { fetchNextStory, isYearInReview, loadHistory, recordPublished, watchFeeds } from "./ingest/fetch-news.js";
 import { engageComments } from "./engage/comments.js";
 import { runPipeline } from "./pipeline.js";
 import { CHECK_MS, MAX_POSTS_PER_DAY, MIN_GAP_MS, notePublished, postsAllowed, storyIsFresh } from "./schedule/cadence.js";
@@ -68,11 +68,21 @@ export async function publishIfDue(): Promise<void> {
       stamp(`Post: ${(err as Error).message}`);
       return;
     }
-    if (storyIsFresh(story.publishedAt)) break;
-    stamp(`Post: skipping old story “${story.title}”`);
-    await recordPublished(story.url);
-    seen.add(story.url);
-    story = null;
+    if (!storyIsFresh(story.publishedAt)) {
+      stamp(`Post: skipping old story “${story.title}”`);
+      await recordPublished(story.url);
+      seen.add(story.url);
+      story = null;
+      continue;
+    }
+    if (isYearInReview(story.title)) {
+      stamp(`Post: skipping a roundup that would read as a title, “${story.title}”`);
+      await recordPublished(story.url);
+      seen.add(story.url);
+      story = null;
+      continue;
+    }
+    break;
   }
   if (!story) {
     stamp("Post: no fresh story");

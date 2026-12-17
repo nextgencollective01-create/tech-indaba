@@ -109,15 +109,17 @@ function photoHeadline(assets: PostAssets, post: Post, index: number): string {
     .brand { position: absolute; top: 48px; left: 64px; right: 64px; z-index: 2; color: #F8FAFC; }
     .copy { position: absolute; left: 64px; right: 64px; bottom: 72px; z-index: 2; }
     .eyebrow { font: 500 22px/1 "JetBrains Mono", monospace; letter-spacing: 0.08em; text-transform: uppercase; color: #F59E0B; }
-    h1 { margin-top: 20px; font-size: 76px; max-width: 16ch; }
+    h1 { margin-top: 20px; font-size: 64px; max-width: 18ch; }
     h1 em { color: #F59E0B; }
+    p { margin-top: 20px; font-size: 30px; line-height: 1.35; font-weight: 500; color: rgba(248,250,252,0.92); }
   `;
   return shell(
     assets,
     `${assets.photo ? `<img class="bleed" src="${assets.photo}" alt="" />` : ""}<div class="scrim"></div>
 ${brand(assets, post.series, index + 1, post.slides.length, post.postFormat === "single")}
 <main class="copy"><div class="eyebrow">${escapeHtml(slide.eyebrow)}</div>
-<h1 data-max-lines="5">${headline(slide.headline, slide.highlight)}</h1></main>`,
+<h1 data-max-lines="3">${headline(slide.headline, slide.highlight)}</h1>
+${slide.body ? `<p data-max-lines="4">${escapeHtml(slide.body)}</p>` : ""}</main>`,
     css,
   );
 }
@@ -164,14 +166,16 @@ function kinetic(assets: PostAssets, post: Post, index: number): string {
     .brand { position: absolute; top: 48px; left: 56px; right: 56px; }
     .copy { position: absolute; left: 56px; right: 56px; top: 180px; }
     .eyebrow { font: 500 22px/1 "JetBrains Mono", monospace; letter-spacing: 0.08em; text-transform: uppercase; }
-    h1 { margin-top: 24px; font-size: 104px; line-height: 0.9; text-transform: uppercase; }
+    h1 { margin-top: 24px; font-size: 80px; line-height: 0.92; text-transform: uppercase; }
+    p { margin-top: 28px; font-size: 32px; line-height: 1.35; font-weight: 500; text-transform: none; letter-spacing: -0.02em; }
     .cut { position: absolute; left: 56px; right: 56px; bottom: 72px; height: 420px; object-fit: cover; border: 4px solid #F8FAFC; }
   `;
   return shell(
     assets,
     `${brand(assets, post.series, index + 1, post.slides.length, post.postFormat === "single")}
 <main class="copy"><div class="eyebrow">${escapeHtml(slide.eyebrow)}</div>
-<h1 data-max-lines="5">${headline(slide.headline, slide.highlight)}</h1></main>
+<h1 data-max-lines="3">${headline(slide.headline, slide.highlight)}</h1>
+${slide.body ? `<p data-max-lines="4">${escapeHtml(slide.body)}</p>` : ""}</main>
 ${assets.photo ? `<img class="cut" src="${assets.photo}" alt="" />` : ""}`,
     css,
   );

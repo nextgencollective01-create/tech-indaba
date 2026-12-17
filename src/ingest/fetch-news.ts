@@ -266,6 +266,73 @@ export async function fetchNextStory(history = loadHistory()): Promise<Story> {
   return next;
 }
 
+/** Year-in-review lists do not explain themselves as one headline. */
+export function isYearInReview(title: string): boolean {
+  return /\b(defining moments|year in review|in review|round-?up|look back|best of 20\d{2}|events that shaped|biggest stories|what we learned)\b/i.test(
+    title,
+  );
+}
+
+function fitExplanation(value: string): string | undefined {
+  const text = blank(value);
+  if (!text) return undefined;
+  if (text.length <= 150) return text;
+  const cut = text.slice(0, 150);
+  const sentence = cut.match(/^[\s\S]*[.!?](?=\s|$)/);
+  if (sentence && sentence[0].length >= 40) return sentence[0].trim();
+  return cut.replace(/\s+\S*$/, "").trim();
+}
+
+const GENERIC_FACT = new Set([
+  "the", "this", "that", "from", "with", "after", "before", "south", "africa", "african",
+  "tech", "news", "what", "when", "where", "year", "years", "into", "over", "more", "than",
+  "have", "been", "will", "says", "said", "also", "your", "their", "about",
+]);
+const VAGUE_COPY = /\b(look back|shaped the|pivotal|major shifts|major corporate|defining moments|the ecosystem|in review)\b/i;
+
+function sourceFacts(story: Story): Set<string> {
+  const facts = new Set<string>();
+  const text = `${story.title}\n${story.summary}`;
+  for (const match of text.matchAll(/\b\d[\d,.]*%?\b/g)) facts.add(match[0].toLowerCase());
+  for (const match of text.matchAll(/\b[A-Z][A-Za-z0-9&.'-]{2,}(?:\s+[A-Z][A-Za-z0-9&.'-]{1,}){0,3}\b/g)) {
+    const name = match[0].toLowerCase();
+    if (!GENERIC_FACT.has(name)) facts.add(name);
+  }
+  return facts;
+}
+
+function usesFact(text: string, facts: Set<string>): boolean {
+  const lower = text.toLowerCase();
+  for (const fact of facts) {
+    if (fact.length >= 3 && lower.includes(fact)) return true;
+  }
+  return false;
+}
+
+/** Empty when the slide and caption tell a stranger what happened. */
+function whyItDoesNotMakeSense(
+  slides: { headline: string; body?: string }[],
+  caption: string,
+  story: Story,
+): string | null {
+  const facts = sourceFacts(story);
+  const prose = caption.split("\n")[0]?.trim() ?? "";
+  const sentences = prose.split(/(?<=[.!?])\s+/).filter((sentence) => sentence.length > 0);
+  if (sentences.length < 2) return "The caption needs two sentences: what happened, then why it matters.";
+  if (VAGUE_COPY.test(prose)) return "The caption is a vague recap. Name who did what, with a place or figure from the article.";
+  if (facts.size > 0 && !usesFact(prose, facts)) {
+    return "The caption does not mention a company, person, place, or number from the article.";
+  }
+  for (const [index, slide] of slides.entries()) {
+    const body = slide.body?.trim() ?? "";
+    if (body.length < 40) return `Slide ${index + 1} is only a headline. Add a sentence under it that says what happened.`;
+    if (facts.size > 0 && !usesFact(`${slide.headline} ${body}`, facts)) {
+      return `Slide ${index + 1} does not use a fact from the article. Say who did what.`;
+    }
+  }
+  return null;
+}
+
 const PHOTO_LOOKS = ["photo-headline", "kinetic-color", "editorial-grid"] as const;
 const TYPE_LOOKS = ["kinetic-color", "tech-desk"] as const;
 const ACCENTS = ["amber", "crimson", "cobalt", "emerald"] as const;
@@ -287,7 +354,7 @@ function toPost(
       eyebrow: slide.eyebrow.trim().slice(0, 28),
       headline: slide.headline.trim().slice(0, 90),
       highlight,
-      body: format === "single" ? undefined : blank(slide.body),
+      body: fitExplanation(slide.body),
       stat: stat && stat.length <= 8 ? stat : undefined,
     };
   });
@@ -334,19 +401,21 @@ const RESPONSE_SCHEMA = {
 
 const SYSTEM = `You write Instagram posts for @tech.indaba. The audience is young and technical, in South Africa and across the continent, and also anyone who finds the post on Explore. Use only facts from the article. Do not invent numbers, quotes, names, prices, or a local deal that the article does not support.
 
-The user message says whether this post is a single or a carousel. Follow that. A single is exactly 1 slide, headline only, body "". A carousel is 4 or 5 slides, one step per slide, with a short body on each.
+The user message says whether this post is a single or a carousel. Follow that. A single is exactly 1 slide. A carousel is 4 or 5 slides, one event per slide.
 
-Write a full headline, not a single word. The layout is chosen separately: a photograph when one exists, otherwise a color field or a dark desk slide. Never describe the slide as an empty box or a logo placeholder.
+A post must make sense to someone who has not opened the article and can only see the image. The headline is the news. The body under it is required on every slide, including a single: one or two plain sentences saying who did what, with a name, place, or number that appears in the article. Never leave body empty. Never publish a title with no explanation.
+
+Do not write a caption that could sit under any story. Do not write "we look back", "shaped the continent", "pivotal", "major shifts", "defining moments", or "the ecosystem". State the event.
 
 entityQuery is the person or company to photograph, such as "Sam Altman" or "OpenAI", or "" if none. accent is one of cobalt, crimson, emerald, amber.
 
-Limits: eyebrow ≤ 28 characters. Headline ≤ 64 characters. body ≤ 30 words on carousel slides and "" on a single. stat ≤ 8 characters and only when the article states that figure, else "". highlight is an exact substring of that headline, or "". series ≤ 28 characters. slug is kebab-case.
+Limits: eyebrow ≤ 28 characters. Headline ≤ 64 characters. body ≤ 22 words and at least one full sentence. stat ≤ 8 characters and only when the article states that figure, else "". highlight is an exact substring of that headline, or "". series ≤ 28 characters. slug is kebab-case.
 
-caption: 2 short sentences and no hashtags in those sentences. Hashtags are added separately, away from the sentences. Mention #TechIndaba only if you include tags, plus #AfricanTech #SouthAfricaTech #AIinAfrica and 3 to 6 broad AI or tech tags.`;
+caption: 2 or 3 sentences and no hashtags in those sentences. Sentence 1 names who did what, using a fact from the article. Sentence 2 says why it matters. Hashtags are added separately, away from the sentences. Mention #TechIndaba only if you include tags, plus #AfricanTech #SouthAfricaTech #AIinAfrica and 3 to 6 broad AI or tech tags.`;
 
 const GLOBAL_BRIEF = `This is a global story. The headline stays sharp, punchy, and understandable anywhere so it can travel on Explore.
 If postFormat is carousel, the last slide is the African takeaway only. Eyebrow: "Why it matters". Say why it matters in South Africa and Africa: a builder opportunity, ZAR or pricing, API access, or infrastructure. One real implication, not a invented local announcement.
-If postFormat is single, sentence 1 is the global news. Sentence 2 is that same "why it matters in SA & Africa" angle.`;
+If postFormat is single, the body and sentence 1 state the global news in plain words. Sentence 2 is why it matters in South Africa and Africa.`;
 
 const AFRICA_BRIEF = `This is an African tech story. Write with high-status, authoritative energy. The headline and slides should treat a South African or pan-African breakthrough, funding round, data center, or builder as a main event in tech. Do not sound niche, small, or apologetic.`;
 
@@ -398,8 +467,8 @@ async function complete(story: Story, correction: string, hasPhoto: boolean, wan
     `Region: ${story.region}`,
     `Photo available: ${hasPhoto ? "yes" : "no"}`,
     wantCarousel
-      ? "Required format: carousel. Return 4 or 5 slides, one fact each."
-      : "Required format: single. Return exactly 1 slide. body must be empty.",
+      ? "Required format: carousel. Return 4 or 5 slides. Every slide needs a headline and a body sentence that names one fact from the article."
+      : "Required format: single. Return exactly 1 slide. body is required: one or two sentences under the headline that explain what happened.",
     "",
     story.summary || "(no summary provided)",
     correction ? `\nThe previous draft failed validation. Fix these and change nothing else:\n${correction}` : "",
@@ -491,7 +560,8 @@ export async function briefNextStory(): Promise<Briefing> {
         (parsed.data.postFormat === "single"
           ? hasAfricaLens(caption)
           : hasAfricaLens(`${last?.headline ?? ""} ${last?.body ?? ""}`)));
-    if (parsed.success && countOk && formatOk && caption.trim() && lensOk) {
+    const sense = parsed.success ? whyItDoesNotMakeSense(parsed.data.slides, caption, story) : "The draft could not be read.";
+    if (parsed.success && countOk && formatOk && caption.trim() && lensOk && !sense) {
       console.log(`Format: ${parsed.data.postFormat} · theme: ${parsed.data.theme}`);
       console.log(`Headline: ${parsed.data.slides[0]?.headline}`);
       console.log(`Caption preview:\n${caption}`);
@@ -505,7 +575,7 @@ export async function briefNextStory(): Promise<Briefing> {
           : "Required format is a single post with exactly 1 slide."
         : !lensOk
           ? "Global story is missing the South Africa and Africa angle. On a single, put it in sentence 2 of the caption. On a carousel, put it on the last slide."
-          : "single needs 1 slide; carousel needs 4 or 5; caption must not be empty";
+          : sense || "single needs 1 slide; carousel needs 4 or 5; caption must not be empty";
     console.log(`Briefing attempt ${attempt} failed validation, retrying.`);
   }
   throw new Error(`Gemini briefing did not match the post schema.\n${correction}`);
