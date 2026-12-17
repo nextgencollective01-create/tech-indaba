@@ -1,9 +1,6 @@
-import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { promisify } from "node:util";
 
-const exec = promisify(execFile);
 const ROOT = resolve(import.meta.dirname, "../..");
 const ENTITIES = resolve(ROOT, "assets/entities");
 const MEDIA = resolve(ROOT, "output/media");
@@ -31,13 +28,48 @@ function slug(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "image";
 }
 
+/** JPEG, PNG, GIF, and WebP sizes. Works on the cloud runner, which has no `sips`. */
+function imageSize(buf: Buffer): { width: number; height: number } | null {
+  if (buf.length >= 24 && buf[0] === 0x89 && buf.toString("ascii", 1, 4) === "PNG") {
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  if (buf.length >= 10 && buf.toString("ascii", 0, 3) === "GIF") {
+    return { width: buf.readUInt16LE(6), height: buf.readUInt16LE(8) };
+  }
+  if (buf.length >= 30 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") {
+    const chunk = buf.toString("ascii", 12, 16);
+    if (chunk === "VP8X") return { width: 1 + buf.readUIntLE(24, 3), height: 1 + buf.readUIntLE(27, 3) };
+    if (chunk === "VP8 " && buf.length >= 30) {
+      return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+    }
+    if (chunk === "VP8L" && buf.length >= 25) {
+      const b = buf.readUInt32LE(21);
+      return { width: (b & 0x3fff) + 1, height: ((b >> 14) & 0x3fff) + 1 };
+    }
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < buf.length) {
+      if (buf[offset] !== 0xff) break;
+      const marker = buf[offset + 1] ?? 0;
+      if (marker === 0xd8 || marker === 0xd9) {
+        offset += 2;
+        continue;
+      }
+      const size = buf.readUInt16BE(offset + 2);
+      if (size < 2) break;
+      if (marker >= 0xc0 && marker <= 0xc2) {
+        return { height: buf.readUInt16BE(offset + 5), width: buf.readUInt16BE(offset + 7) };
+      }
+      offset += 2 + size;
+    }
+  }
+  return null;
+}
+
 async function dimensions(file: string): Promise<{ width: number; height: number } | null> {
   try {
-    const { stdout } = await exec("sips", ["-g", "pixelWidth", "-g", "pixelHeight", file]);
-    const width = Number(stdout.match(/pixelWidth: (\d+)/)?.[1]);
-    const height = Number(stdout.match(/pixelHeight: (\d+)/)?.[1]);
-    if (!width || !height) return null;
-    return { width, height };
+    return imageSize(await readFile(file));
   } catch {
     return null;
   }

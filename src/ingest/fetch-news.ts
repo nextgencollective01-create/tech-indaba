@@ -174,8 +174,7 @@ async function loadStoryPool(): Promise<{ stories: Story[]; failures: string[] }
   const failures: string[] = [];
   const stories: Story[] = [];
 
-  const [feedBatches, social] = await Promise.all([
-    Promise.all(
+  const feedBatches = await Promise.all(
       FEEDS.map(async (feed) => {
         try {
           const parsed = await parser.parseURL(feed.url);
@@ -203,11 +202,15 @@ async function loadStoryPool(): Promise<{ stories: Story[]; failures: string[] }
           return [];
         }
       }),
-    ),
-    fetchSocialStories(),
-  ]);
+  );
 
   for (const batch of feedBatches) stories.push(...batch);
+  const freshSite = stories.some((story) => {
+    const published = Date.parse(story.publishedAt);
+    return Number.isFinite(published) && Date.now() - published < 12 * 60 * 60 * 1000;
+  });
+  const social = freshSite ? [] : await fetchSocialStories();
+  if (freshSite) console.log("Social: skipped, a website story is already fresh");
   for (const post of social) {
     try {
       stories.push({ ...post, url: canonicalUrl(post.url) });
@@ -243,15 +246,19 @@ export async function fetchNextStory(history = loadHistory()): Promise<Story> {
   return next;
 }
 
+const PHOTO_LOOKS = ["photo-headline", "kinetic-color", "editorial-grid"] as const;
+const TYPE_LOOKS = ["kinetic-color", "tech-desk"] as const;
+const ACCENTS = ["amber", "crimson", "cobalt", "emerald"] as const;
+
 function toPost(
   model: ModelBriefing,
   story: Story,
   hasPhoto: boolean,
-  photoSource?: ResolvedPhoto["source"],
+  photoSource: ResolvedPhoto["source"] | undefined,
+  lookIndex: number,
 ): PostContent {
-  let theme = model.theme;
-  if (!hasPhoto || photoSource === "logo") theme = "editorial-grid";
-  else if (theme === "tech-desk") theme = "photo-headline";
+  const realPhoto = hasPhoto && photoSource !== "logo";
+  const theme = realPhoto ? PHOTO_LOOKS[lookIndex % PHOTO_LOOKS.length]! : TYPE_LOOKS[lookIndex % TYPE_LOOKS.length]!;
   const format = model.postFormat;
   const slides = (format === "single" ? model.slides.slice(0, 1) : model.slides.slice(0, 5)).map((slide) => {
     const stat = blank(slide.stat);
@@ -268,7 +275,7 @@ function toPost(
     slug: model.slug.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""),
     postFormat: format,
     theme,
-    accent: model.accent,
+    accent: ACCENTS[lookIndex % ACCENTS.length],
     series: model.series.trim().slice(0, 28),
     source: sourceLine(story.outlet, story.publishedAt),
     slides,
@@ -309,7 +316,7 @@ const SYSTEM = `You write Instagram posts for @tech.indaba. The audience is youn
 
 The user message says whether this post is a single or a carousel. Follow that. A single is exactly 1 slide, headline only, body "". A carousel is 4 or 5 slides, one step per slide, with a short body on each.
 
-Choose theme: "photo-headline" when a photo of a person, place, or product is available. "editorial-grid" for a company story or when the only visual is a logo. "kinetic-color" for launches, bans, and fights. "tech-desk" only for a metric deep dive that also has an image. Never leave a slide as text on an empty background.
+Write a full headline, not a single word. The layout is chosen separately: a photograph when one exists, otherwise a color field or a dark desk slide. Never describe the slide as an empty box or a logo placeholder.
 
 entityQuery is the person or company to photograph, such as "Sam Altman" or "OpenAI", or "" if none. accent is one of cobalt, crimson, emerald, amber.
 
@@ -348,10 +355,11 @@ function formatCaption(raw: string): string {
 
 function logoTextFor(title: string, entity?: string): string {
   const named = entity?.trim();
-  if (named && named.length <= 16 && !named.includes(" ")) return named;
+  if (named && named.length <= 16 && !named.includes(" ") && !/^(how|why|what|when|despite|after|before|the|and|for|new|its|state)$/i.test(named)) {
+    return named;
+  }
   const branded = title.match(/\b[A-Z][A-Za-z]*\d+[A-Za-z]*\b|\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b/);
-  if (branded) return branded[0].slice(0, 16);
-  return title.split(/\s+/).slice(0, 1).join("").slice(0, 16);
+  return branded ? branded[0].slice(0, 16) : "";
 }
 
 function hasAfricaLens(text: string): boolean {
@@ -443,14 +451,14 @@ export async function briefNextStory(): Promise<Briefing> {
   console.log(`Format target: ${wantCarousel ? "carousel" : "single"}`);
   const earlyPhoto = await resolveStoryMedia(story);
   if (earlyPhoto) console.log(`Photo: ${earlyPhoto.source} — ${earlyPhoto.credit}`);
-  else console.log("Photo: none yet, the slide will carry a company mark");
+  else console.log("Photo: none yet");
   let correction = "";
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     const model = await complete(story, correction, Boolean(earlyPhoto), wantCarousel);
     const photo = earlyPhoto ?? (await resolveStoryMedia(story, blank(model.entityQuery)));
     if (photo) console.log(`Photo: ${photo.source} — ${photo.credit}`);
-    else console.log("Photo: none, using a company mark");
-    const parsed = Post.safeParse(toPost(model, story, Boolean(photo), photo?.source));
+    else console.log("Photo: none, using a color or desk slide");
+    const parsed = Post.safeParse(toPost(model, story, Boolean(photo), photo?.source, published));
     const countOk =
       parsed.success &&
       (parsed.data.postFormat === "single" ? parsed.data.slides.length === 1 : parsed.data.slides.length >= 4);
