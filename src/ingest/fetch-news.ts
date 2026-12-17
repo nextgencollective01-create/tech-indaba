@@ -162,8 +162,7 @@ function sourceLine(outlet: string, publishedAt: string): string {
 const POOL_TTL_MS = 3 * 60 * 1000;
 let poolCache: { at: number; stories: Story[]; failures: string[] } | null = null;
 
-async function loadStoryPool(): Promise<{ stories: Story[]; failures: string[] }> {
-  if (poolCache && Date.now() - poolCache.at < POOL_TTL_MS) return poolCache;
+async function loadWebsiteStories(): Promise<{ stories: Story[]; failures: string[] }> {
   const parser = new Parser({
     timeout: 15_000,
     headers: {
@@ -173,44 +172,43 @@ async function loadStoryPool(): Promise<{ stories: Story[]; failures: string[] }
   });
   const failures: string[] = [];
   const stories: Story[] = [];
-
   const feedBatches = await Promise.all(
-      FEEDS.map(async (feed) => {
-        try {
-          const parsed = await parser.parseURL(feed.url);
-          const items: Story[] = [];
-          for (const item of parsed.items) {
-            if (!item.link || !item.title) continue;
-            const rawItem = item as { content?: string; "content:encoded"?: string };
-            const html = rawItem.content ?? rawItem["content:encoded"] ?? "";
-            const imageUrls = [...String(html).matchAll(/<img[^>]+src=["']([^"']+)["']/gi)]
-              .map((match) => match[1]?.replace(/&amp;/g, "&"))
-              .filter((src): src is string => Boolean(src && /^https?:/i.test(src)));
-            items.push({
-              outlet: feed.name,
-              region: feed.region,
-              title: stripHtml(item.title),
-              url: canonicalUrl(item.link),
-              publishedAt: item.isoDate ?? item.pubDate ?? "",
-              summary: stripHtml(item.contentSnippet ?? item.content ?? item.summary ?? "").slice(0, 4000),
-              imageUrls,
-            });
-          }
-          return items;
-        } catch (err) {
-          failures.push(`${feed.name}: ${(err as Error).message}`);
-          return [];
+    FEEDS.map(async (feed) => {
+      try {
+        const parsed = await parser.parseURL(feed.url);
+        const items: Story[] = [];
+        for (const item of parsed.items) {
+          if (!item.link || !item.title) continue;
+          const rawItem = item as { content?: string; "content:encoded"?: string };
+          const html = rawItem.content ?? rawItem["content:encoded"] ?? "";
+          const imageUrls = [...String(html).matchAll(/<img[^>]+src=["']([^"']+)["']/gi)]
+            .map((match) => match[1]?.replace(/&amp;/g, "&"))
+            .filter((src): src is string => Boolean(src && /^https?:/i.test(src)));
+          items.push({
+            outlet: feed.name,
+            region: feed.region,
+            title: stripHtml(item.title),
+            url: canonicalUrl(item.link),
+            publishedAt: item.isoDate ?? item.pubDate ?? "",
+            summary: stripHtml(item.contentSnippet ?? item.content ?? item.summary ?? "").slice(0, 4000),
+            imageUrls,
+          });
         }
-      }),
+        return items;
+      } catch (err) {
+        failures.push(`${feed.name}: ${(err as Error).message}`);
+        return [];
+      }
+    }),
   );
-
   for (const batch of feedBatches) stories.push(...batch);
-  const freshSite = stories.some((story) => {
-    const published = Date.parse(story.publishedAt);
-    return Number.isFinite(published) && Date.now() - published < 12 * 60 * 60 * 1000;
-  });
-  const social = freshSite ? [] : await fetchSocialStories();
-  if (freshSite) console.log("Social: skipped, a website story is already fresh");
+  return { stories, failures };
+}
+
+async function loadStoryPool(): Promise<{ stories: Story[]; failures: string[] }> {
+  if (poolCache && Date.now() - poolCache.at < POOL_TTL_MS) return poolCache;
+  const { stories, failures } = await loadWebsiteStories();
+  const social = await fetchSocialStories();
   for (const post of social) {
     try {
       stories.push({ ...post, url: canonicalUrl(post.url) });
@@ -218,9 +216,31 @@ async function loadStoryPool(): Promise<{ stories: Story[]; failures: string[] }
       /* a social permalink that is not a URL */
     }
   }
-
   poolCache = { at: Date.now(), stories, failures };
   return poolCache;
+}
+
+/** Reads every news site even when a post is not due, so a new story is already known. */
+export async function watchFeeds(): Promise<void> {
+  try {
+    const seen = await loadHistory();
+    const { stories, failures } = await loadWebsiteStories();
+    const unseen = stories.filter((story) => !seen.has(story.url));
+    const fresh = unseen.filter((story) => {
+      const published = Date.parse(story.publishedAt);
+      return Number.isFinite(published) && Date.now() - published < 6 * 60 * 60 * 1000;
+    });
+    const newest = [...unseen].sort(
+      (a, b) => Date.parse(b.publishedAt || "0") - Date.parse(a.publishedAt || "0"),
+    )[0];
+    const lead = newest ? ` Newest: ${newest.outlet} · ${newest.title}` : "";
+    console.log(
+      `Watch: ${stories.length} stories across ${FEEDS.length} sites, ${unseen.length} unseen, ${fresh.length} from the last 6 hours.${lead}`,
+    );
+    if (failures.length > 0) console.log(`Watch feeds down: ${failures.join("; ")}`);
+  } catch (err) {
+    console.log(`Watch: ${(err as Error).message}`);
+  }
 }
 
 /** Newest story whose URL is not already in the published history. */

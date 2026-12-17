@@ -2,8 +2,8 @@ name: pipeline
 
 on:
   schedule:
-    # Every 20 minutes, offset from the hour so GitHub is less likely to drop it.
-    - cron: "5,25,45 * * * *"
+    # Every 10 minutes, offset from the hour so GitHub is less likely to drop it.
+    - cron: "5,15,25,35,45,55 * * * *"
   workflow_dispatch:
 
 concurrency:
